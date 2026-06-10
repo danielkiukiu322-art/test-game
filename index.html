@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Endless Driver</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #111;
+            user-select: none;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+            pointer-events: none;
+        }
+        h1 { margin: 0; font-size: 24px; letter-spacing: 2px; }
+        .stat { font-size: 18px; margin: 5px 0; font-weight: bold; }
+        #score { color: #00ff88; }
+        #speed { color: #00ccff; }
+        
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: rgba(255,255,255,0.7);
+            text-align: center;
+            pointer-events: none;
+            font-size: 14px;
+            background: rgba(0,0,0,0.5);
+            padding: 10px 20px;
+            border-radius: 20px;
+        }
+        #game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #ff3333;
+            text-align: center;
+            display: none;
+            background: rgba(0,0,0,0.85);
+            padding: 40px;
+            border-radius: 15px;
+            border: 2px solid #ff3333;
+        }
+        #game-over h2 { margin: 0 0 10px 0; font-size: 40px; }
+        #game-over p { color: white; margin: 0 0 20px 0; }
+        #restart-btn {
+            background: #ff3333;
+            color: white;
+            border: none;
+            padding: 12px 30px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            border-radius: 5px;
+            transition: 0.2s;
+        }
+        #restart-btn:hover { background: #ff5555; transform: scale(1.05); }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="ui">
+        <h1>3D CRUISE</h1>
+        <div class="stat">Score: <span id="score">0</span></div>
+        <div class="stat">Speed: <span id="speed">0</span> km/h</div>
+    </div>
+
+    <div id="instructions">Use <b>Arrow Keys</b> or <b>WASD</b> to Drive and Steer</div>
+
+    <div id="game-over">
+        <h2>CRASHED!</h2>
+        <p>Final Score: <span id="final-score">0</span></p>
+        <button id="restart-btn" onclick="resetGame()">Drive Again</button>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <script>
+        // --- Game Setup & Variables ---
+        let scene, camera, renderer;
+        let car, carBody;
+        let keys = { w: false, a: false, s: false, d: false, ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false };
+        
+        // Physics variables
+        let speed = 0;
+        const maxSpeed = 1.2;
+        const acceleration = 0.02;
+        const braking = 0.04;
+        const friction = 0.01;
+        const turnSpeed = 0.04;
+        let carAngle = 0;
+        
+        // Gameplay variables
+        let score = 0;
+        let isGameOver = false;
+        let obstacles = [];
+        let coins = [];
+        const worldWidth = 200;
+        
+        // --- Initialization ---
+        init();
+        animate();
+
+        function init() {
+            // Scene & Renderer
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x1a1a2e);
+            scene.fog = new THREE.FogExp2(0x1a1a2e, 0.015);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // Camera
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+
+            // Lights
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(20, 40, 20);
+            dirLight.castShadow = true;
+            scene.add(dirLight);
+
+            // Floor Grid/Ground
+            createGround();
+
+            // Create Player Car
+            createCar();
+
+            // Spawn initial world items
+            spawnWorldItems();
+
+            // Event Listeners
+            window.addEventListener('keydown', e => { if(e.key in keys) keys[e.key] = true; });
+            window.addEventListener('keyup', e => { if(e.key in keys) keys[e.key] = false; });
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        // --- Procedural Generation Elements ---
+        function createGround() {
+            const geometry = new THREE.PlaneGeometry(1000, 1000);
+            const material = new THREE.MeshStandardMaterial({ color: 0x222225, roughness: 0.8 });
+            const ground = new THREE.Mesh(geometry, material);
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+
+            // Add a grid for visual speed sensation
+            const grid = new THREE.GridHelper(1000, 200, 0x4444ff, 0x333333);
+            grid.position.y = 0.01;
+            scene.add(grid);
+        }
+
+        function createCar() {
+            car = new THREE.Group();
+
+            // Main Chassis (Red sports car style)
+            const bodyGeom = new THREE.BoxGeometry(1.6, 0.6, 3.5);
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0xee1111, roughness: 0.2 });
+            carBody = new THREE.Mesh(bodyGeom, bodyMat);
+            carBody.position.y = 0.5;
+            carBody.castShadow = true;
+            car.add(carBody);
+
+            // Cabin
+            const cabGeom = new THREE.BoxGeometry(1.3, 0.5, 1.8);
+            const cabMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.1 });
+            const cabin = new THREE.Mesh(cabGeom, cabMat);
+            cabin.position.set(0, 0.9, -0.2);
+            cabin.castShadow = true;
+            car.add(cabin);
+
+            // Wheels
+            const wheelGeom = new THREE.CylinderGeometry(0.4, 0.4, 0.4, 16);
+            const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.9 });
+            
+            const wheelPositions = [
+                [-0.9, 0.4, 1.1],  // Front Left
+                [0.9, 0.4, 1.1],   // Front Right
+                [-0.9, 0.4, -1.1], // Rear Left
+                [0.9, 0.4, -1.1]   // Rear Right
+            ];
+
+            wheelPositions.forEach(pos => {
+                const wheel = new THREE.Mesh(wheelGeom, wheelMat);
+                wheel.rotation.z = Math.PI / 2;
+                wheel.position.set(pos[0], pos[1], pos[2]);
+                wheel.castShadow = true;
+                car.add(wheel);
+            });
+
+            car.position.set(0, 0, 0);
+            scene.add(car);
+        }
+
+        function spawnWorldItems() {
+            // Spawn Obstacles (Neon Cubes)
+            const obsGeom = new THREE.BoxGeometry(3, 4, 3);
+            const obsMat = new THREE.MeshStandardMaterial({ color: 0xff0055, emissive: 0x330011 });
+
+            for (let i = 0; i < 40; i++) {
+                const obstacle = new THREE.Mesh(obsGeom, obsMat);
+                resetItemPosition(obstacle, true);
+                scene.add(obstacle);
+                obstacles.push(obstacle);
+            }
+
+            // Spawn Collectibles (Gold Spheres)
+            const coinGeom = new THREE.SphereGeometry(0.6, 16, 16);
+            const coinMat = new THREE.MeshStandardMaterial({ color: 0xffd700, emissive: 0x332200, roughness: 0.1 });
+
+            for (let i = 0; i < 20; i++) {
+                const coin = new THREE.Mesh(coinGeom, coinMat);
+                resetItemPosition(coin, false);
+                scene.add(coin);
+                coins.push(coin);
+            }
+        }
+
+        function resetItemPosition(item, isObstacle) {
+            // Distribute items ahead of the player randomly
+            item.position.x = (Math.random() - 0.5) * worldWidth;
+            item.position.y = isObstacle ? 2 : 0.8;
+            // Place it somewhere out in front relative to car's current progress
+            item.position.z = car.position.z - (Math.random() * 300 + 50);
+        }
+
+        // --- Game Loop & Logic ---
+        function animate() {
+            if (isGameOver) return;
+
+            requestAnimationFrame(animate);
+
+            handleMovement();
+            handleCollisions();
+            updateEnvironment();
+            updateCamera();
+
+            // Update UI
+            document.getElementById('score').innerText = score;
+            document.getElementById('speed').innerText = Math.round(speed * 140); // Arbitrary scale factor for look-and-feel
+
+            renderer.render(scene, camera);
+        }
+
+        function handleMovement() {
+            // Forward / Backward inputs
+            if (keys.w || keys.ArrowUp) {
+                speed = Math.min(speed + acceleration, maxSpeed);
+            } else if (keys.s || keys.ArrowDown) {
+                speed = Math.max(speed - braking, -maxSpeed/2);
+            } else {
+                // Apply friction slowing down
+                if (speed > 0) speed = Math.max(0, speed - friction);
+                if (speed < 0) speed = Math.min(0, speed + friction);
+            }
+
+            // Steering inputs (only turns if moving)
+            if (Math.abs(speed) > 0.05) {
+                const currentTurnSpeed = turnSpeed * (speed / maxSpeed);
+                if (keys.a || keys.ArrowLeft) carAngle += currentTurnSpeed;
+                if (keys.d || keys.ArrowRight) carAngle -= currentTurnSpeed;
+            }
+
+            // Update Car Rotation & Position based on trigonometry
+            car.rotation.y = carAngle;
+            car.position.x += Math.sin(carAngle) * speed;
+            car.position.z += Math.cos(carAngle) * speed;
+
+            // Slow passive points generation for driving forward
+            if (speed > 0.2) {
+                score += 1;
+            }
+        }
+
+        function handleCollisions() {
+            const carBox = new THREE.Box3().setFromObject(carBody);
+
+            // Check Obstacles
+            obstacles.forEach(obs => {
+                const obsBox = new THREE.Box3().setFromObject(obs);
+                if (carBox.intersectsBox(obsBox)) {
+                    triggerGameOver();
+                }
+            });
+
+            // Check Coins
+            coins.forEach(coin => {
+                // Simple distance check for performance & scale
+                const dist = car.position.distanceTo(coin.position);
+                if (dist < 2.0) {
+                    score += 500; // Large point boost
+                    resetItemPosition(coin, false);
+                    
+                    // Flash car blue momentarily upon pickup
+                    carBody.material.color.setHex(0x00ffff);
+                    setTimeout(() => carBody.material.color.setHex(0xee1111), 150);
+                }
+            });
+        }
+
+        function updateEnvironment() {
+            // Recycle obstacles/coins that fall too far behind the driver to loop infinitely
+            obstacles.forEach(obs => {
+                if (obs.position.z > car.position.z + 40) {
+                    resetItemPosition(obs, true);
+                }
+            });
+
+            coins.forEach(coin => {
+                // Make coins spin elegantly
+                coin.rotation.y += 0.05;
+                if (coin.position.z > car.position.z + 40) {
+                    resetItemPosition(coin, false);
+                }
+            });
+        }
+
+        function updateCamera() {
+            // Keep camera fixed smoothly right behind the car
+            const relativeCameraOffset = new THREE.Vector3(0, 3, -8);
+            const cameraOffset = relativeCameraOffset.applyMatrix4(car.matrixWorld);
+
+            camera.position.x = THREE.MathUtils.lerp(camera.position.x, cameraOffset.x, 0.1);
+            camera.position.y = THREE.MathUtils.lerp(camera.position.y, cameraOffset.y, 0.1);
+            camera.position.z = THREE.MathUtils.lerp(camera.position.z, cameraOffset.z, 0.1);
+            
+            camera.lookAt(new THREE.Vector3(car.position.x, car.position.y + 1, car.position.z + 4));
+        }
+
+        function triggerGameOver() {
+            isGameOver = true;
+            document.getElementById('final-score').innerText = score;
+            document.getElementById('game-over').style.display = 'block';
+        }
+
+        function resetGame() {
+            isGameOver = false;
+            score = 0;
+            speed = 0;
+            carAngle = 0;
+            
+            car.position.set(0, 0, 0);
+            car.rotation.set(0, 0, 0);
+            
+            // Re-shuffle obstacles and items away from starting point
+            obstacles.forEach(obs => resetItemPosition(obs, true));
+            coins.forEach(coin => resetItemPosition(coin, false));
+
+            document.getElementById('game-over').style.display = 'none';
+            animate();
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+    </script>
+</body>
+</html>
